@@ -130,3 +130,22 @@ async def test_run_all_adds_conflict_scope_before_creating_scope_index(fresh_eng
 
     assert "conflict_scope" in columns
     assert "conflict_scope" in indexdef
+
+
+@pytest.mark.asyncio
+async def test_run_all_adds_datasources_auth_source_column(fresh_engine):
+    """run_all 挂载 migration_036: 缺 auth_source 列的 datasources 由启动迁移补齐。"""
+    async with fresh_engine.begin() as conn:
+        await conn.execute(text(
+            "ALTER TABLE datasources DROP COLUMN IF EXISTS auth_source"
+        ))
+
+    await run_all(fresh_engine)
+
+    async with fresh_engine.connect() as conn:
+        columns = {row[0] for row in (await conn.execute(text(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'datasources'"
+        ))).all()}
+
+    assert "auth_source" in columns

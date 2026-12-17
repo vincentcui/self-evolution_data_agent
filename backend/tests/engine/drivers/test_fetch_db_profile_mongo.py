@@ -9,6 +9,7 @@ import pytest
 
 from app.engine.drivers.mongo import MongoDriver
 from app.models import DataSource
+from app.models.namespace import DEFAULT_MONGO_AUTH_SOURCE
 
 # 注: 不挂模块级 pytestmark=live — 否则 test_get_client_rejects_unsaved_ds (CI-safe 守卫,
 # 不连真库) 会被误标 live, 将来 CI 改用 -m "not live" 时被误删. 仅给真连库的用例逐个标 live.
@@ -25,6 +26,7 @@ def _mongo_ds_from_env() -> DataSource | None:
         database=os.environ.get("E2E_MONGO_DB", ""),
         username=os.environ.get("E2E_MONGO_USER", ""),
         password=os.environ.get("E2E_MONGO_PASS", ""),
+        auth_source=os.environ.get("E2E_MONGO_AUTH_SOURCE", DEFAULT_MONGO_AUTH_SOURCE),
     )
 
 

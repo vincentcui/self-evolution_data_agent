@@ -13,6 +13,10 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.crypto import EncryptedString
 from app.models.base import Base, LOCAL_NOW, local_now
 
+# MongoDB 认证库默认值 — 协议默认认证库即 admin, 非阈值类配置, 不挂 IS_ env
+DEFAULT_MONGO_AUTH_SOURCE: str = "admin"
+MONGO_AUTH_SOURCE_MAX_LEN: int = 100  # noqa: hardcode — 与 database 列同宽
+
 
 class Namespace(Base):
     __tablename__ = "namespaces"
@@ -47,6 +51,12 @@ class DataSource(Base):
     database: Mapped[str] = mapped_column(String(100))
     username: Mapped[str] = mapped_column(String(100))
     password: Mapped[str] = mapped_column(EncryptedString)
+    auth_source: Mapped[str] = mapped_column(
+        String(MONGO_AUTH_SOURCE_MAX_LEN),
+        nullable=False,
+        default=DEFAULT_MONGO_AUTH_SOURCE,
+        server_default=DEFAULT_MONGO_AUTH_SOURCE,
+    )  # MongoDB 认证库; 其他 db_type 忽略
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     db_profile_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     timezone: Mapped[str] = mapped_column(String(64), nullable=False)

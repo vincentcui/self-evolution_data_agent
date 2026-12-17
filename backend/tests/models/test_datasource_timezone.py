@@ -45,6 +45,7 @@ def test_from_orm_ds_preserves_timezone():
     ds.id = 1  # 未持久化实例补 id/created_at, 满足 DataSourceOut 必填类型
     ds.description = ""  # ORM 实例 flush 前 description 为 None, 显式设空避免 Pydantic str 校验失败
     ds.db_profile_json = "{}"
+    ds.auth_source = "admin"  # 同理: ORM default 只在 INSERT 生效, 未落库实例需显式赋值
     ds.created_at = datetime(2026, 1, 1, tzinfo=ZoneInfo("Asia/Shanghai"))
     out = DataSourceOut.from_orm_ds(ds)
     assert out.timezone == "Asia/Shanghai"

@@ -722,6 +722,9 @@ async def run_all(engine: AsyncEngine) -> None:
     await _ensure_git_token_configs_table(engine)
     # migration_034 (review-fix): git_token_configs.created_by FK → ON DELETE SET NULL
     await _repair_git_token_configs_created_by_fk(engine)
+    # migration_036 (mongo-cluster-auth-source): datasources.auth_source 列
+    #   + 存量 mongodb 回填 database
+    await _ensure_datasources_auth_source_column(engine)
 
 
 async def _create_sessions_table(engine: AsyncEngine) -> None:
@@ -1246,6 +1249,40 @@ async def _ensure_datasources_timezone_column(engine: AsyncEngine) -> None:
             "ALTER TABLE datasources ALTER COLUMN timezone DROP DEFAULT"
         ))
     log.info("[schema_migrations] datasources.timezone column ensured (migration_026)")
+
+
+async def _ensure_datasources_auth_source_column(engine: AsyncEngine) -> None:
+    """migration_036 (mongo-cluster-auth-source): 幂等为 datasources 加 auth_source 列.
+
+    MongoDB 认证库; 其他 db_type 忽略。列已存在即返回, 保护用户后续修改的值。
+    首次新增时回填存量 mongodb 行 auth_source = database 保持原查询行为
+    (改动前主链路以 ds.database 作 authSource), 其余行落默认 admin。
+    """
+    from app.models.namespace import (
+        DEFAULT_MONGO_AUTH_SOURCE,
+        MONGO_AUTH_SOURCE_MAX_LEN,
+    )
+
+    async with engine.begin() as conn:
+        # 用 current_schema() 而非字面量 'public': 隔离 schema 下的测试才能证明
+        # "重复执行不覆盖用户值"。列探针是回填门槛: 列已存在即跳过下方回填。
+        exists = await conn.scalar(text(
+            "SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = current_schema() "
+            "AND table_name = 'datasources' AND column_name = 'auth_source'"
+        ))
+        if exists is not None:
+            return
+        await conn.execute(text(
+            f"ALTER TABLE datasources ADD COLUMN IF NOT EXISTS auth_source "
+            f"VARCHAR({MONGO_AUTH_SOURCE_MAX_LEN}) NOT NULL "
+            f"DEFAULT '{DEFAULT_MONGO_AUTH_SOURCE}'"
+        ))
+        # 'mongodb' 是历史回填键: 改动前查询主链路以 ds.database 作 authSource
+        await conn.execute(text(
+            "UPDATE datasources SET auth_source = database WHERE db_type = 'mongodb'"
+        ))
+    log.info("[schema_migrations] datasources.auth_source column ensured (migration_036)")
 
 
 async def _ensure_model_config_max_history_turns_column(engine: AsyncEngine) -> None:

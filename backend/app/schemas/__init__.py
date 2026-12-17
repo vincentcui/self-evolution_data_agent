@@ -8,13 +8,14 @@ from __future__ import annotations
 import json
 import re as _re
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 
 from app.config import settings as _settings
 from app.models.knowledge_entry import KnowledgeStatus
+from app.models.namespace import DEFAULT_MONGO_AUTH_SOURCE, MONGO_AUTH_SOURCE_MAX_LEN
 
 
 def validate_password_strength(v: str) -> str:
@@ -77,9 +78,34 @@ class NamespaceDeletePreview(BaseModel):
 #  数据源
 # ════════════════════════════════════════════
 
+# 入参规范化在信任边界完成: driver 直接信任落库值, 不做二次兜底.
+# host 支持逗号分隔多节点 (MongoDB 副本集); 单 host 等价于 strip.
+def _normalize_host(v: str) -> str:
+    """逗号分隔节点列表: 切分 → 各段 strip → 丢弃空段 → 重连; 全空视为非法."""
+    nodes = [node.strip() for node in v.split(",")]
+    normalized = ",".join(node for node in nodes if node)
+    if not normalized:
+        raise ValueError("host 不能为空")
+    return normalized
+
+
+def _normalize_auth_source(v: str) -> str:
+    """认证库名: strip; 空则回落到协议默认 admin; 超列宽拒绝."""
+    normalized = v.strip()
+    if not normalized:
+        return DEFAULT_MONGO_AUTH_SOURCE
+    if len(normalized) > MONGO_AUTH_SOURCE_MAX_LEN:
+        raise ValueError(f"auth_source 最长 {MONGO_AUTH_SOURCE_MAX_LEN} 字符")
+    return normalized
+
+
+HostList = Annotated[str, AfterValidator(_normalize_host)]
+AuthSource = Annotated[str, AfterValidator(_normalize_auth_source)]
+
+
 class DataSourceCreate(BaseModel):
     db_type: str = Field(pattern=r"^(mysql|mongodb|oracle)$")  # ← 与 DRIVERS 注册表同步, 见 engine/db_types.py:SUPPORTED_DB_TYPES
-    host: str
+    host: HostList
     port: int
 
     @field_validator("db_type")
@@ -92,6 +118,7 @@ class DataSourceCreate(BaseModel):
     database: str
     username: str
     password: str  # 明文传入, 服务端加密存储
+    auth_source: AuthSource = DEFAULT_MONGO_AUTH_SOURCE  # MongoDB 认证库; 其他 db_type 忽略
     description: str = ""  # 用户填写: 这个库是干嘛的, 给 LLM 看
     timezone: str
 
@@ -111,6 +138,7 @@ class DataSourceOut(BaseModel):
     port: int
     database: str
     username: str
+    auth_source: str
     description: str
     db_profile: dict
     timezone: str
@@ -128,6 +156,7 @@ class DataSourceOut(BaseModel):
         return cls(
             id=ds.id, db_type=ds.db_type, host=ds.host, port=ds.port,
             database=ds.database, username=ds.username,
+            auth_source=ds.auth_source,
             description=ds.description, db_profile=profile,
             timezone=ds.timezone, created_at=ds.created_at,
         )
@@ -145,11 +174,12 @@ class DataSourceProbeIn(BaseModel):
             raise ValueError(f"不支持的 db_type: {v!r}, 仅支持: {sorted(SUPPORTED_DB_TYPES)}")
         return v
 
-    host: str
+    host: HostList
     port: int
     database: str
     username: str
     password: str
+    auth_source: AuthSource = DEFAULT_MONGO_AUTH_SOURCE
     description: str = ""
 
 

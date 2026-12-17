@@ -12,6 +12,7 @@ from app.engine.drivers.mongo import MongoDriver
 from app.engine.drivers.mysql import MySQLDriver
 from app.engine.drivers.oracle import OracleDriver
 from app.models import DataSource
+from app.models.namespace import DEFAULT_MONGO_AUTH_SOURCE
 
 # ════════════════════════════════════════════
 #  Helper: DS 构造
@@ -44,6 +45,7 @@ def _mongo_ds() -> DataSource | None:
         database=os.environ.get("E2E_MONGO_DB", ""),
         username=os.environ.get("E2E_MONGO_USER", ""),
         password=os.environ.get("E2E_MONGO_PASS", ""),
+        auth_source=os.environ.get("E2E_MONGO_AUTH_SOURCE", DEFAULT_MONGO_AUTH_SOURCE),
         timezone="Asia/Shanghai",
     )
 

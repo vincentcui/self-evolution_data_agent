@@ -352,6 +352,7 @@ async def add_datasource(
         database=body.database,
         username=body.username,
         password=body.password,
+        auth_source=body.auth_source,  # 瞬态对象不走 ORM default, 漏赋则 mongo client 收到 None
         description=body.description,
         timezone=body.timezone,
     )
@@ -363,8 +364,8 @@ async def add_datasource(
         # 连不上 (connected=False) → 拒绝, 不落库
         raise HTTPException(
             400,
-            f"数据源连接失败, 无法访问 {body.host}:{body.port}/{body.database} — "
-            f"请检查 host/port/库名/账号密码是否正确",
+            f"数据源连接失败, 无法访问 {body.host}/{body.database} — "
+            f"请检查 host/port/库名/账号密码/认证库是否正确",
         )
     profile.pop("connected", None)  # 连通标志是建源决策用, 不落库 (profiled_at 已隐含)
     ds.db_profile_json = json.dumps(profile, ensure_ascii=False)
@@ -392,6 +393,7 @@ async def probe_datasource(
         database=body.database,
         username=body.username,
         password=body.password,
+        auth_source=body.auth_source,  # 瞬态对象不走 ORM default, 漏赋则 mongo client 收到 None
         description=body.description,
         timezone=settings.app_timezone,
     )

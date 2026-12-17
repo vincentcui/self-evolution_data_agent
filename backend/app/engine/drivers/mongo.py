@@ -153,6 +153,25 @@ def _strip_tail_row_stages(pipeline: list[dict]) -> list[dict]:
     return out
 
 
+# ── client 构造 ──────────────────────────────────────────
+
+def build_mongo_client(ds: DataSource, **client_options: Any) -> AsyncIOMotorClient:
+    """Mongo client 唯一构造点 — 全关键字参数, 禁拼 URI.
+
+    host 原样透传给 pymongo: `h1[:p1],h2[:p2]` 形式的副本集地址由 pymongo 原生解析,
+    未写端口的节点回退到 ds.port; 密码含 @ : / % 等特殊字符也无需转义.
+    client_options 由调用方按用途给 (连接池大小 / server selection 超时等).
+    """
+    return AsyncIOMotorClient(
+        host=ds.host,
+        port=ds.port,
+        username=ds.username,
+        password=ds.password,
+        authSource=ds.auth_source,
+        **client_options,
+    )
+
+
 class MongoDriver:
     """motor AsyncIOMotorClient 驱动, 实现 DataSourceDriver 协议."""
 
@@ -172,16 +191,11 @@ class MongoDriver:
         if ds.id in self._clients:
             return self._clients[ds.id]
         try:
-            uri = f"mongodb://{ds.username}:{ds.password}@{ds.host}:{ds.port}/{ds.database}"
-            client = AsyncIOMotorClient(
-                uri,
-                maxPoolSize=settings.mongo_pool_max_size,
-                authSource=ds.database,
-            )
+            client = build_mongo_client(ds, maxPoolSize=settings.mongo_pool_max_size)
         except Exception as exc:
             raise ConnectionFailureError(
-                f"MongoDB 连接失败: {ds.host}:{ds.port}/{ds.database} — {exc}",
-                suggestion="检查 host/port/credentials 是否正确",
+                f"MongoDB 连接失败: {ds.host}/{ds.database} — {exc}",
+                suggestion="检查 host/port/credentials/认证库 是否正确",
             ) from exc
         self._clients[ds.id] = client
         return client
@@ -468,13 +482,8 @@ class MongoDriver:
         profile: dict = {"profiled_at": local_now().isoformat(), "connected": False}
         client = None
         try:
-            # 用关键字参数传 host/port/认证, 不拼 URI f-string —— 密码含 @/:/ 时 URI 会断裂.
-            # (现有 _get_client 的 f-string URI 有此缺陷, 此处不复制, 用关键字参数根治.)
-            client = AsyncIOMotorClient(
-                host=ds.host, port=ds.port,
-                username=ds.username, password=ds.password,
-                authSource=ds.database,
-                serverSelectionTimeoutMS=settings.mongo_connect_timeout_ms,
+            client = build_mongo_client(
+                ds, serverSelectionTimeoutMS=settings.mongo_connect_timeout_ms,
             )
             db = client[ds.database]
             # ping 确认连通 (无需特殊权限, 与 buildInfo/version 抽取解耦)
@@ -516,18 +525,15 @@ class MongoDriver:
         """一次性临时连接: 探测连通. MongoDB 不暴露时区设置, detected_timezone 始终 None."""
         client = None
         try:
-            client = AsyncIOMotorClient(
-                host=ds.host, port=ds.port,
-                username=ds.username, password=ds.password,
-                authSource=ds.database,
-                serverSelectionTimeoutMS=settings.mongo_connect_timeout_ms,
+            client = build_mongo_client(
+                ds, serverSelectionTimeoutMS=settings.mongo_connect_timeout_ms,
             )
             await client[ds.database].command("ping")
             return ProbeResult(connected=True, detected_timezone=None)
         except Exception as exc:
             return ProbeResult(connected=False, failure_reason=str(exc)[:300])
         finally:
-            if client:
+            if client is not None:
                 client.close()
 
     # ── lifecycle ────────────────────────────────────────

@@ -2,6 +2,7 @@
  *  DataSourceFormModal — 添加数据源对话框
  *
  *  包含: db_type/host/port/database/username/password/description 字段
+ *       + 认证库 auth_source (仅 hasAuthSource 的类型显示)
  *       + 时区 AutoComplete combobox
  *       + "测试连通性" probe 按钮 + 状态机
  *       + 确定按钮置灰 (需先 probe ok 或 probe need-tz 且填了时区)
@@ -38,6 +39,29 @@ interface ProbeState {
   reason?: string;
 }
 
+/* ── FastAPI 422 的 detail 是 [{ msg, type, loc }] 数组, 取首条 msg 转可读文本; 其余按字符串 ── */
+interface ValidationIssue {
+  msg?: string;
+}
+
+function normalizeErrorDetail(detail: unknown, fallback: string): string {
+  if (Array.isArray(detail)) {
+    return (detail[0] as ValidationIssue | undefined)?.msg ?? fallback;
+  }
+  return typeof detail === "string" && detail ? detail : fallback;
+}
+
+/* ── 认证库留空即不指定 (后端按 admin 处理): 空值省略该键, JSON null 会被后端 422 拒绝 ── */
+function withOptionalAuthSource(
+  body: Record<string, unknown>,
+  raw: unknown,
+): Record<string, unknown> {
+  const authSource = typeof raw === "string" ? raw.trim() : "";
+  if (authSource) body.auth_source = authSource;
+  else delete body.auth_source;
+  return body;
+}
+
 /* ── 组件 Props ── */
 export interface DataSourceFormModalProps {
   open: boolean;
@@ -53,8 +77,10 @@ const DataSourceFormModal: React.FC<DataSourceFormModalProps> = ({
   onSubmitted,
 }) => {
   const [form] = Form.useForm();
-  /* 监听 db_type 用于 Oracle Service Name label */
+  /* 监听 db_type 用于 Oracle Service Name label / 认证库可见性 */
   const dbType = Form.useWatch<string>("db_type", form);
+  /* 当前类型元信息: 决定认证库输入框是否渲染 */
+  const meta = dbType ? DB_TYPE_META[dbType as DbType] : undefined;
   /* 监听时区字段, 用于 canSubmit 计算 */
   const timezoneValue = Form.useWatch<string>("timezone", form);
 
@@ -79,8 +105,10 @@ const DataSourceFormModal: React.FC<DataSourceFormModalProps> = ({
   /* ── 选择 db_type 自动填充默认端口 ── */
   const handleValuesChange = (changed: Record<string, unknown>) => {
     if (changed.db_type) {
-      const meta = DB_TYPE_META[changed.db_type as DbType];
-      if (meta) form.setFieldValue("port", meta.defaultPort);
+      const changedMeta = DB_TYPE_META[changed.db_type as DbType];
+      if (changedMeta) form.setFieldValue("port", changedMeta.defaultPort);
+      /* 认证库只属于 hasAuthSource 的类型: 换到其他类型时清掉残留值, 防误提交 */
+      if (!changedMeta?.hasAuthSource) form.setFieldValue("auth_source", undefined);
     }
     /* 时区有值后, 从 need-tz 状态恢复为可提交 (不改 probe 结果本身) */
   };
@@ -90,24 +118,27 @@ const DataSourceFormModal: React.FC<DataSourceFormModalProps> = ({
     if (!activeNsId) return;
     try {
       await form.validateFields([
-        "db_type", "host", "port", "database", "username", "password",
+        "db_type", "host", "port", "database", "username", "password", "auth_source",
       ]);
     } catch {
       return; // 表单校验失败, 不发请求
     }
 
     const vals = form.getFieldsValue([
-      "db_type", "host", "port", "database", "username", "password",
+      "db_type", "host", "port", "database", "username", "password", "auth_source",
     ]);
     // probe body 不含 timezone (L1 契约锁定)
-    const body: Record<string, unknown> = {
-      db_type: vals.db_type,
-      host: vals.host,
-      port: vals.port,
-      database: vals.database,
-      username: vals.username,
-      password: vals.password,
-    };
+    const body = withOptionalAuthSource(
+      {
+        db_type: vals.db_type,
+        host: vals.host,
+        port: vals.port,
+        database: vals.database,
+        username: vals.username,
+        password: vals.password,
+      },
+      vals.auth_source,
+    );
 
     setProbing(true);
     setProbeState({ status: "probing" });
@@ -125,10 +156,14 @@ const DataSourceFormModal: React.FC<DataSourceFormModalProps> = ({
         });
       }
     } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } }; message?: string };
-      const detail =
-        err?.response?.data?.detail ?? err?.message ?? "连接失败";
-      setProbeState({ status: "fail", reason: detail });
+      const err = e as { response?: { data?: { detail?: unknown } }; message?: string };
+      setProbeState({
+        status: "fail",
+        reason: normalizeErrorDetail(
+          err?.response?.data?.detail,
+          err?.message ?? "连接失败",
+        ),
+      });
     } finally {
       setProbing(false);
     }
@@ -142,16 +177,28 @@ const DataSourceFormModal: React.FC<DataSourceFormModalProps> = ({
   /* ── 提交表单 ── */
   const handleOk = async () => {
     if (!activeNsId) return;
-    const vals = await form.validateFields();
     try {
-      await api.addDataSource(activeNsId, vals);
+      /* 校验失败由 antd 在表单内展示错误, 这里不再弹 toast */
+      const vals = await form.validateFields();
+      await api.addDataSource(
+        activeNsId,
+        withOptionalAuthSource({ ...vals }, vals.auth_source),
+      );
       message.success("数据源添加成功");
       form.resetFields();
       setProbeState({ status: "idle" });
       onSubmitted();
     } catch (e: unknown) {
-      const err = e as { response?: { data?: { detail?: string } } };
-      const detail = err?.response?.data?.detail ?? "连接失败, 请检查连接信息";
+      // 表单校验失败 (antd errorFields): 错误已就地展示, 不弹 toast
+      const err = e as {
+        errorFields?: unknown;
+        response?: { data?: { detail?: unknown } };
+      };
+      if (err?.errorFields) return;
+      const detail = normalizeErrorDetail(
+        err?.response?.data?.detail,
+        "连接失败, 请检查连接信息",
+      );
       message.error(`数据源添加失败: ${detail}`);
     }
   };
@@ -211,7 +258,12 @@ const DataSourceFormModal: React.FC<DataSourceFormModalProps> = ({
           />
         </Form.Item>
 
-        <Form.Item name="host" label="主机" rules={[{ required: true }]}>
+        <Form.Item
+          name="host"
+          label="主机"
+          tooltip={meta?.hostHint}
+          rules={[{ required: true, whitespace: true }]}
+        >
           <Input placeholder="localhost" />
         </Form.Item>
 
@@ -238,6 +290,17 @@ const DataSourceFormModal: React.FC<DataSourceFormModalProps> = ({
         <Form.Item name="password" label="密码" rules={[{ required: true }]}>
           <Input.Password />
         </Form.Item>
+
+        {/* 认证库: 仅 hasAuthSource 的类型渲染; 留空由后端按 admin 处理 */}
+        {meta?.hasAuthSource && (
+          <Form.Item
+            name="auth_source"
+            label="认证库"
+            tooltip="账号所在的认证数据库, 不填默认 admin"
+          >
+            <Input placeholder="admin" />
+          </Form.Item>
+        )}
 
         <Form.Item
           name="description"

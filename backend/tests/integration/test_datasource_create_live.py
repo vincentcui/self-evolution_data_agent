@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select
 
 from app.models import DataSource, Namespace
+from app.models.namespace import DEFAULT_MONGO_AUTH_SOURCE
 
 pytestmark = pytest.mark.live
 
@@ -39,6 +40,7 @@ def _mongo_env() -> dict | None:
         "database": os.environ.get("E2E_MONGO_DB", ""),
         "username": os.environ.get("E2E_MONGO_USER", ""),
         "password": os.environ.get("E2E_MONGO_PASS", ""),
+        "auth_source": os.environ.get("E2E_MONGO_AUTH_SOURCE", DEFAULT_MONGO_AUTH_SOURCE),
         "description": "集成测建源",
     }
 

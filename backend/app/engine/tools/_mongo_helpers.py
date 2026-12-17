@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import logging
 
-from motor.motor_asyncio import AsyncIOMotorClient
 from sqlalchemy import select
 
 from app.db.metadata import async_session
+from app.engine.drivers.mongo import build_mongo_client
 from app.models import DataSource
 from app.tracing import get_client as _lf_client
 
@@ -40,14 +40,6 @@ def record_span_io(
         lf.update_current_span(**kwargs)
     except Exception:
         pass
-
-
-def build_mongo_uri(ds) -> str:
-    """MongoDB 连接 URI 单点构造 (authSource=admin)."""
-    return (
-        f"mongodb://{ds.username}:{ds.password}"
-        f"@{ds.host}:{ds.port}/{ds.database}?authSource=admin"
-    )
 
 
 async def get_mongo_db(
@@ -80,7 +72,7 @@ async def get_mongo_db(
         raise ValueError(
             f"datasource not found: ns={namespace_id} database={database!r}"
         )
-    client = AsyncIOMotorClient(build_mongo_uri(ds))
+    client = build_mongo_client(ds)
     try:
         return client[database]
     except Exception:

@@ -25,12 +25,17 @@ export interface DbTypeMeta {
   color: string;
   isSql: boolean;
   defaultPort: number;
+  /** 是否显示「认证库」输入框 (MongoDB 的账号需指定 authSource) */
+  hasAuthSource: boolean;
+  /** 主机输入框提示 (副本集多节点地址格式) */
+  hostHint?: string;
 }
 
 export const DB_TYPE_META: Record<DbType, DbTypeMeta> = {
-  mysql:   { short: "My", label: "MySQL",   color: "blue",    isSql: true,  defaultPort: 3306 },
-  mongodb: { short: "Mg", label: "MongoDB", color: "green",   isSql: false, defaultPort: 27017 },
-  oracle:  { short: "Or", label: "Oracle",  color: "red",     isSql: true,  defaultPort: 1521 },
+  mysql:   { short: "My", label: "MySQL",   color: "blue",    isSql: true,  defaultPort: 3306,  hasAuthSource: false },
+  mongodb: { short: "Mg", label: "MongoDB", color: "green",   isSql: false, defaultPort: 27017, hasAuthSource: true,
+             hostHint: "副本集用英文逗号分隔, 如 host1:27017,host2:27017" },
+  oracle:  { short: "Or", label: "Oracle",  color: "red",     isSql: true,  defaultPort: 1521,  hasAuthSource: false },
 };
 
 export interface DataSource {
@@ -40,6 +45,7 @@ export interface DataSource {
   port: number;
   database: string;
   username: string;
+  auth_source: string;
   description: string;
   db_profile: Record<string, unknown>;
   timezone: string;
