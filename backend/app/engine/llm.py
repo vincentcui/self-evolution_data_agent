@@ -899,10 +899,11 @@ def _openai_tool_use(
         }
         for t in tools
     ]
+    tools_param = openai_tools or openai.NOT_GIVEN
     resp = client.chat.completions.create(
         model=model,
         messages=_to_openai_messages(messages),  # type: ignore[arg-type]
-        tools=openai_tools,  # type: ignore[arg-type]
+        tools=tools_param,  # type: ignore[arg-type]
         temperature=temp,
         max_tokens=mt,
         extra_body=extra_body,
@@ -1025,13 +1026,14 @@ def _claude_tool_use(
          "input_schema": t["input_schema"]}
         for t in tools
     ]
+    tools_param = claude_tools or anthropic.NOT_GIVEN
     thinking_cfg = _claude_thinking_cfg(thinking)
 
     resp = client.messages.create(
         model=model,
         system=system_param,  # type: ignore[arg-type]
         messages=user_messages,  # type: ignore[arg-type]
-        tools=claude_tools,  # type: ignore[arg-type]
+        tools=tools_param,  # type: ignore[arg-type]
         temperature=temp,
         max_tokens=mt,
         thinking=thinking_cfg,  # type: ignore[arg-type]

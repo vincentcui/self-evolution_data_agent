@@ -5,7 +5,7 @@ Self-Evolution Data Agent — 配置中心
 
 from pathlib import Path
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 # pydantic-settings env_file 相对 CWD 解析 — 固化为 config.py 所在目录的 ../.env
@@ -484,6 +484,10 @@ class Settings(BaseSettings):
     """子代理单次最大实体数 (IS_AGENTIC_EXTRACT_MAX_WORK_UNIT_SIZE)."""
     agentic_extract_subagent_concurrency: int = 4  # noqa: hardcode
     """并行子代理最大并发 (IS_AGENTIC_EXTRACT_SUBAGENT_CONCURRENCY)."""
+    agentic_extract_explorer_stale_rounds: int = Field(default=20, ge=1)  # noqa: hardcode
+    """Explorer 连续无进展轮数达到该值即收口 (IS_AGENTIC_EXTRACT_EXPLORER_STALE_ROUNDS)."""
+    agentic_extract_explorer_max_rounds: int = Field(default=2000, ge=1)  # noqa: hardcode
+    """Explorer 工具循环的轮数天花板 (IS_AGENTIC_EXTRACT_EXPLORER_MAX_ROUNDS)."""
 
     @model_validator(mode="after")
     def _validate_error_class_invariants(self) -> "Settings":

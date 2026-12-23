@@ -190,7 +190,7 @@ async def refresh_namespace_terminology(
     log.info("[refresh_terms] ns=%d 开始抽词 canonicals=%d",
              ns_id, len(canonicals))
 
-    terms, failed_batches = await extract_terms(canonicals)
+    terms, failed_batches = await extract_terms(canonicals, namespace_id=ns_id)
 
     merged: list[str] = []
     failed: list[tuple[str, str]] = []

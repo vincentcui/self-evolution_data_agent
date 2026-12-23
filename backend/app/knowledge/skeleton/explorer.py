@@ -1,8 +1,9 @@
-"""Explorer V3 — tool-assisted bounded loop
+"""Explorer V3 — tool-assisted exploration loop
 
-Rev 2 V3 升级:
-  V2 (old): single chat_completion (没有工具, 仅靠注入 skeleton index 推理)
-  V3 (new): chat_completion_with_tools 有界循环 (<=8 轮), 4 只读工具
+chat_completion_with_tools 驱动 4 只读工具循环, 进度守卫:
+  - 重复调用返回缓存并标注 (REPEAT_NOTE)
+  - 连续无进展达 agentic_extract_explorer_stale_rounds 或轮数达
+    agentic_extract_explorer_max_rounds 时停用工具, 让模型输出已发现的内容
 
 NEUTRAL 消息格式 (同 extraction_agent.py:292-306):
   assistant → {"role":"assistant","content":str,"tool_calls":[{"id","name","input"}]}
@@ -19,8 +20,14 @@ from typing import Any, Callable
 
 from langfuse import observe
 
+from app.config import settings
 from app.engine.json_parser import parse_llm_json
-from app.engine.llm import ToolUseResponse, build_assistant_message, chat_completion_with_tools
+from app.engine.llm import (
+    ToolCall,
+    ToolUseResponse,
+    build_assistant_message,
+    chat_completion_with_tools,
+)
 from app.knowledge.extraction_tools import (
     EXTRACTION_TOOL_SPECS,
     find_files,
@@ -38,10 +45,23 @@ EXPLORER_TOOL_SPECS = [s for s in EXTRACTION_TOOL_SPECS
                        if s["name"] in _EXPLORER_TOOL_NAMES]
 
 # ── 循环控制 ─────────────────────────────────────────────────────────────────
-# 无硬迭代上限 — dead_loop 检测是唯一终止条件.
-# Explorer 上下文增长 ~1.5K/轮 (list_dir/grep 结果截断), 不存在膨胀问题.
+# 轮级停止条件: 连续无进展达 stale_rounds 或总轮数达 max_rounds → 收口.
+# dead_loop 窗口覆盖"连续 4 轮同 tool+input"这一最简单形态.
 DEAD_LOOP_WINDOW = 4
 _EXPLORER_TOOL_RESULT_MAX_CHARS = 8192  # noqa: hardcode
+REPEAT_NOTE = (
+    "[重复调用: 完全相同的调用此前已执行过, 结果不会变化。"
+    "换一个新的调用, 或直接输出最终 JSON]"
+)
+# 收口指令 — 逐字定稿 (design.md "收口动作"), 禁止改写任何字符
+_WRAP_UP_MESSAGE = (
+    "Exploration has stopped. Output the JSON result now, based on the files and "
+    "classes you have already found. Use the output format specified above, with no "
+    "markdown fence and no prose outside the JSON. For files you were still unsure "
+    "about, include them and say so in reasoning."
+)
+_WRAP_UP_STALE_ROUNDS = "stale_rounds"
+_WRAP_UP_MAX_ROUNDS = "max_rounds"
 
 # ── P1 V3: Explorer System Prompt ───────────────────────────────────────────
 # PA4 §5.3 审批版本 (2026-06-21) — 禁止改写任何字符
@@ -192,6 +212,11 @@ def _build_explorer_system_prompt(skeleton: Skeleton) -> str:
     return _P1_V3_TEMPLATE.replace("{class_index_entries}", entries)
 
 
+def _call_signature(tc: ToolCall) -> tuple[str, str]:
+    """工具调用签名: (工具名, 排序后的入参 JSON)."""
+    return (tc.name, json.dumps(tc.input, sort_keys=True, default=str))
+
+
 def _is_dead_loop(recent_tool_calls: list[tuple[str, str]]) -> bool:
     """4 轮内同 tool+input 重复 → 死循环."""
     if len(recent_tool_calls) < DEAD_LOOP_WINDOW:
@@ -240,6 +265,45 @@ def _parse_explorer_output(raw: str, repo_name: str) -> ExplorerResult:
     )
 
 
+async def _wrap_up(
+    messages: list[dict],
+    repo_name: str,
+    reason: str,
+    *,
+    namespace_id: int | None,
+) -> ExplorerResult:
+    """收口: 停用工具, 追加固定指令让模型输出已发现的内容."""
+    messages.append({"role": "user", "content": _WRAP_UP_MESSAGE})
+    try:
+        response = await chat_completion_with_tools(
+            messages=messages,
+            tools=[],
+            thinking=False,
+            namespace_id=namespace_id,
+        )
+    except Exception:
+        logger.warning(
+            "[%s] Explorer wrap_up LLM failed reason=%s", repo_name, reason,
+            exc_info=True,
+        )
+        return ExplorerResult(
+            focus_files=[], focus_classes=[], reasoning=reason, status="partial",
+        )
+
+    text = response.text or ""
+    if not text.strip():
+        logger.warning(
+            "[%s] Explorer wrap_up empty response reason=%s", repo_name, reason,
+        )
+        return ExplorerResult(
+            focus_files=[], focus_classes=[], reasoning=reason, status="partial",
+        )
+
+    result = _parse_explorer_output(text, repo_name)
+    result.reasoning = f"{reason} — {result.reasoning}"
+    return result
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # 公开入口
 # ═════════════════════════════════════════════════════════════════════════════
@@ -252,21 +316,25 @@ async def explore_repo(
     repo_name: str = "",
     namespace_id: int | None = None,
 ) -> ExplorerResult:
-    """Phase A V3: 无界工具循环探索仓库, 识别数据持久化文件/类.
+    """Phase A V3: 工具循环探索仓库, 识别数据持久化文件/类.
 
     Pipeline:
         1. 构建 system prompt (P1 V3 + 可选 repository_index)
         2. 构建 user message (P2 V3)
-        3. chat_completion_with_tools 无界循环:
-           - LLM 调用工具探索目录/读文件/搜索/glob
-           - dead_loop 检测 (4 轮同 tool+input → 终止)
+        3. chat_completion_with_tools 循环:
+           - LLM 调用工具探索目录/读文件/搜索/glob, 重复调用走缓存并标注
            - LLM 自主输出 JSON 文件列表 → 循环结束
+           - 连续无进展达 agentic_extract_explorer_stale_rounds → 收口
+           - 轮数达 agentic_extract_explorer_max_rounds → 收口
+           - dead_loop 检测 (4 轮同 tool+input → 终止)
         4. 解析输出 → ExplorerResult
+
+    收口: 停用工具再调一次 LLM 输出已发现的内容, reasoning 前缀为收口原因.
 
     降级策略:
         - 任何 LLM/parse 失败 → ExplorerResult(status="partial", focus_files=[])
         - dead_loop → 终止, 返回 partial
-        - 无迭代上限 — 靠 LLM 自主判断探索完成 + dead_loop 兜底
+        - 收口调用失败或返回空文本 → partial 空结果, reasoning=收口原因
     """
     system_prompt = _build_explorer_system_prompt(skeleton)
     user_msg = _P2_V3_TEMPLATE.replace("{repo_path}", repo_path)
@@ -289,10 +357,13 @@ async def explore_repo(
     }
 
     iteration = 0
+    total_calls = 0
+    stale_rounds = 0
     loop_start = time.time()
     recent_tool_calls: list[tuple[str, str]] = []
+    tool_cache: dict[tuple[str, str], dict] = {}
 
-    while True:
+    while iteration < settings.agentic_extract_explorer_max_rounds:
         iteration += 1
 
         # ── LLM 调用 ───────────────────────────────────────────
@@ -328,20 +399,28 @@ async def explore_repo(
 
         # ── 执行工具 (同步调用) ──────────────────────────────────
         tool_results: list[tuple] = []
+        round_has_new_call = False
         for tc in response.tool_calls:
-            fn = tool_fns.get(tc.name)
-            if fn is None:
-                result = {"status": "error", "error_type": "UNKNOWN_TOOL",
-                          "message": f"未知工具: {tc.name}"}
+            total_calls += 1
+            tc_sig = _call_signature(tc)
+            cached = tool_cache.get(tc_sig)
+            if cached is not None:
+                result = {"repeat_note": REPEAT_NOTE, **cached}
             else:
-                try:
-                    result = fn(**tc.input)
-                except Exception as e:
-                    result = {"status": "error", "error_type": type(e).__name__,
-                              "message": str(e)}
+                round_has_new_call = True
+                fn = tool_fns.get(tc.name)
+                if fn is None:
+                    result = {"status": "error", "error_type": "UNKNOWN_TOOL",
+                              "message": f"未知工具: {tc.name}"}
+                else:
+                    try:
+                        result = fn(**tc.input)
+                    except Exception as e:
+                        result = {"status": "error", "error_type": type(e).__name__,
+                                  "message": str(e)}
+                tool_cache[tc_sig] = result
 
             # ── dead_loop 检测 ────────────────────────────────
-            tc_sig = (tc.name, json.dumps(tc.input, sort_keys=True, default=str))
             recent_tool_calls.append(tc_sig)
             if len(recent_tool_calls) > DEAD_LOOP_WINDOW:
                 recent_tool_calls.pop(0)
@@ -366,8 +445,37 @@ async def explore_repo(
                 "content": _serialize_tool_result(result),
             })
 
+        if round_has_new_call:
+            stale_rounds = 0
+        else:
+            stale_rounds += 1
+
+        stale_threshold = settings.agentic_extract_explorer_stale_rounds
         tool_names = [tc.name for tc in response.tool_calls]
         logger.info(
-            "[%s] Explorer iteration=%-3d  tools=%-40s  elapsed=%.1fs",
-            repo_name, iteration, str(tool_names), time.time() - loop_start,
+            "[%s] Explorer iteration=%-3d  tools=%-40s  stale=%d/%d  elapsed=%.1fs",
+            repo_name, iteration, str(tool_names), stale_rounds, stale_threshold,
+            time.time() - loop_start,
         )
+
+        if stale_rounds >= stale_threshold:
+            logger.warning(
+                "[%s] Explorer wrap_up reason=%s iteration=%d distinct_calls=%d "
+                "total_calls=%d elapsed=%.1fs",
+                repo_name, _WRAP_UP_STALE_ROUNDS, iteration, len(tool_cache),
+                total_calls, time.time() - loop_start,
+            )
+            return await _wrap_up(
+                messages, repo_name, _WRAP_UP_STALE_ROUNDS,
+                namespace_id=namespace_id,
+            )
+
+    logger.warning(
+        "[%s] Explorer wrap_up reason=%s iteration=%d distinct_calls=%d "
+        "total_calls=%d elapsed=%.1fs",
+        repo_name, _WRAP_UP_MAX_ROUNDS, iteration, len(tool_cache),
+        total_calls, time.time() - loop_start,
+    )
+    return await _wrap_up(
+        messages, repo_name, _WRAP_UP_MAX_ROUNDS, namespace_id=namespace_id,
+    )

@@ -270,7 +270,7 @@ async def query_stream(
     # 多轮上下文: 读同 session 最近 N 轮历史注入 agent_loop messages。
     # max_turns 单一真相源 = 激活 CHAT 配置 model_configs.max_history_turns;
     # 缺失时回落 DEFAULT_MAX_HISTORY_TURNS。
-    chat_cfg = registry.chat_config
+    chat_cfg = registry.resolve_chat_config(ns.id)
     max_turns = DEFAULT_MAX_HISTORY_TURNS
     if chat_cfg and isinstance(chat_cfg.get("max_history_turns"), int):
         max_turns = chat_cfg["max_history_turns"]

@@ -107,7 +107,11 @@ _LANGUAGES_DIR = Path(__file__).parent / "languages"
 
 
 def _discover_language_configs() -> dict[str, LanguageConfig]:
-    from tree_sitter_language_pack import DownloadError, get_parser
+    from tree_sitter_language_pack import (
+        CacheMissError,
+        LanguageNotFoundError,
+        get_language_cache_only,
+    )
     configs: dict[str, LanguageConfig] = {}
     if not _LANGUAGES_DIR.is_dir():
         return configs
@@ -127,10 +131,12 @@ def _discover_language_configs() -> dict[str, LanguageConfig]:
             logger.warning("skip language %s: config invalid (%s)", entry, e)
             continue
         try:
-            get_parser(cfg.tree_sitter_lang)  # verify grammar installed
+            # verify grammar cached locally (no network)
+            get_language_cache_only(cfg.tree_sitter_lang)
             configs[cfg.name] = cfg
-        except (ImportError, LookupError, AttributeError, RuntimeError, DownloadError):
-            logger.warning("skip language %s: grammar not installed/downloadable", entry)
+        except (ImportError, LookupError, AttributeError, RuntimeError,
+                CacheMissError, LanguageNotFoundError):
+            logger.warning("skip language %s: grammar not cached (offline)", entry)
     return configs
 
 

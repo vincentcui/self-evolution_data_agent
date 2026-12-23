@@ -47,10 +47,15 @@ print("\n".join(deps))
 PY
 RUN pip install -r /tmp/requirements.txt
 
-# ── 预下载 tree-sitter grammar (tree_sitter_language_pack 1.9+ 按需从 GitHub 下载, 容器内网无外网会崩) ──
-#  build 机器不可达 GitHub 时降级跳过 (|| echo), 运行时由 _base.py 容错逐语言跳过缺失 grammar.
-RUN python -c "from tree_sitter_language_pack import download_all; download_all()" \
-    || echo "warning: tree-sitter grammar prefetch failed, runtime will skip missing languages"
+# ── tree-sitter grammar 离线预置 ──
+#  构建机不可达 github.com (release 下载卡死), 运行时也禁止联网 (见 _base.py / _ts.py 的 cache_only).
+#  预置的 x86_64 .so 缓存 tar (由 tree-sitter-language-pack v1.29.0 release 提取) 随构建上下文 COPY 进来,
+#  解压到默认 cache root, 保证 root 拥有且非 group/other 可写 (库的 ownership 校验要求).
+COPY .tslp-cache/parsers.tar.gz /tmp/parsers.tar.gz
+RUN mkdir -p /root/.cache/tree-sitter-language-pack/v1.29.0/libs \
+    && tar -xzf /tmp/parsers.tar.gz -C /root/.cache/tree-sitter-language-pack/v1.29.0/libs \
+    && chmod -R go-w /root/.cache/tree-sitter-language-pack \
+    && rm /tmp/parsers.tar.gz
 
 # ── 应用层 (--no-deps: 依赖已在上一层装好, 此层只构建并安装本包, 不再触网/重装依赖) ──
 #  hatchling packages=["app"] 打包需 app/ 就位, 故本包安装须在 COPY app/ 之后。

@@ -5,14 +5,15 @@ API changes, only this file needs updating — scanner.py doesn't touch it direc
 """
 from __future__ import annotations
 
-from tree_sitter_language_pack import get_parser
+import tree_sitter
+from tree_sitter_language_pack import get_language_cache_only
 
 __all__ = ["parse_file", "iter_nodes", "node_kind", "node_text", "node_named_children"]
 
 
 def parse_file(file_path: str, lang_key: str):
     """Parse a source file → (root_node, src_bytes). Returns (None, None) on failure."""
-    parser = get_parser(lang_key)
+    parser = tree_sitter.Parser(get_language_cache_only(lang_key))
     try:
         with open(file_path, encoding="utf-8", errors="replace") as f:
             src = f.read()
